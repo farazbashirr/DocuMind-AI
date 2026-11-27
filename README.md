@@ -127,6 +127,7 @@ most important ones:
 | `API_KEY` | empty | When set, clients must send `X-API-Key`. |
 | `WORKER_ENABLED` | `true` | Disable to run the API without ingestion. |
 | `CORS_ORIGINS` | `http://localhost:5173` | Comma-separated or JSON list. |
+| `TRUSTED_PROXY_IPS` | (empty) | Comma-separated list of trusted proxy IPs. When set, X-Forwarded-For header is only trusted if the request originates from one of these IPs. Prevents spoofing while supporting reverse proxy deployments. |
 
 In `production` the app refuses to start without the selected provider's API key,
 with a wildcard CORS origin, or with `DEBUG=true`.

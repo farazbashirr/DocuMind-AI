@@ -10,10 +10,17 @@ from app.core.config import Settings
 from app.core.errors import RateLimitedError
 
 
-def client_ip(request: Request) -> str:
+def client_ip(request: Request, settings: Settings | None = None) -> str:
     forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
+    if forwarded and settings and settings.trusted_proxy_ips:
+        # Only trust X-Forwarded-For if the direct connection comes from a trusted proxy.
+        # Check if the request.client.host (direct connection IP) is a trusted proxy.
+        client_host = request.client.host if request.client else "unknown"
+        if client_host in settings.trusted_proxy_ips:
+            # Request came from a trusted proxy; use the first IP in X-Forwarded-For
+            # as the original client IP (last untrusted hop).
+            return forwarded.split(",")[0].strip()
+    # For direct clients or untrusted proxies, use the direct connection host
     return request.client.host if request.client else "unknown"
 
 
@@ -67,7 +74,7 @@ async def enforce_chat_rate_limit(request: Request) -> None:
         return
     await _limiter(request).hit(
         "chat",
-        client_ip(request),
+        client_ip(request, settings),
         limit=settings.chat_rate_limit_per_minute,
         window_seconds=60,
     )
@@ -79,7 +86,7 @@ async def enforce_upload_rate_limit(request: Request) -> None:
         return
     await _limiter(request).hit(
         "upload",
-        client_ip(request),
+        client_ip(request, settings),
         limit=settings.upload_rate_limit_per_hour,
         window_seconds=3600,
     )

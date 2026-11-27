@@ -60,6 +60,9 @@ async def upload_document(
         size, sha256 = await storage.save_upload(
             file, stored_name, max_bytes=settings.max_upload_bytes
         )
+    except ValueError as e:
+        await file.close()
+        raise UnsupportedMediaTypeError(str(e)) from e
     finally:
         await file.close()
 

@@ -76,6 +76,11 @@ class Settings(BaseSettings):
     upload_rate_limit_per_hour: int = 20
     rate_limit_enabled: bool = True
 
+    # Trusted proxy IPs - when set, X-Forwarded-For header is only trusted
+    # if the request originates from one of these IPs. This prevents spoofing
+    # while supporting reverse proxy deployments.
+    trusted_proxy_ips: list[str] | None = None
+
     # Runtime
     worker_enabled: bool = True
     log_level: str = "INFO"
