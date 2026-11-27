@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-from app.schemas.chat import ChatRequest
-from app.services.chat import ChatService
-
 from chromadb import EphemeralClient
 
-from app.integrations.vectorstore import VectorStore
+from app.integrations.vectorstore import VectorHit, VectorStore
+from app.schemas.chat import ChatRequest
+from app.services.chat import ChatService
 from app.services.retrieval import RetrievedChunk, build_context, retrieve
-from tests.conftest import DIMENSIONS, FakeEmbeddings, FakeLLM, upload_and_ingest
+from tests.conftest import DIMENSIONS, FakeEmbeddings, upload_and_ingest
 
 # ---------------------------------------------------------------------------
 # Test fixtures: realistic, multi-page, multi-document corpus.
@@ -37,6 +36,11 @@ BENEFITS_PAGES = [
     "Paid time off accrues at one and a half days per month. New parents are "
     "eligible for twelve weeks of paid parental leave following birth or "
     "adoption.",  # page 2
+]
+
+UNRELATED_PAGES = [
+    "The cafeteria menu lists soup, salad, and fruit for lunch today.",
+    "The parking garage is located near the north entrance of the building.",
 ]
 
 
@@ -101,6 +105,38 @@ async def _chat_service(app) -> ChatService:
     )
 
 
+class LeakyVectorStore:
+    """VectorStore stub that ignores the requested document filter."""
+
+    def __init__(self, hits: list[VectorHit]) -> None:
+        self.hits = hits
+        self.calls: list[list[str] | None] = []
+
+    async def query(
+        self,
+        *,
+        embedding: list[float],
+        k: int,
+        document_ids: list[str] | None = None,
+    ) -> list[VectorHit]:
+        self.calls.append(document_ids)
+        return list(self.hits)
+
+
+def _leaky_hit(
+    text: str,
+    *,
+    score: float,
+    page: int,
+    document_id: object = None,
+    include_document_id: bool = True,
+) -> VectorHit:
+    metadata = {"filename": "leaky.pdf", "page": page, "chunk_index": 0}
+    if include_document_id:
+        metadata["document_id"] = document_id
+    return VectorHit(text=text, metadata=metadata, score=score)
+
+
 # ---------------------------------------------------------------------------
 # Document isolation — retrieval layer (backend-enforced, not frontend only)
 # ---------------------------------------------------------------------------
@@ -110,8 +146,6 @@ class TestDocumentIsolationRetrieval:
     async def test_retrieve_is_restricted_to_selected_documents(
         self, settings_factory, pdf_factory
     ) -> None:
-        from app.core.config import Settings
-
         settings = settings_factory(retrieval_score_threshold=0.0)
         embeddings = FakeEmbeddings()
         store = _make_store(settings)
@@ -133,9 +167,7 @@ class TestDocumentIsolationRetrieval:
         # The supply-chain sentence lives on page 1 of the risk report.
         assert any(result.page == 1 and "Supply chain" in result.text for result in results)
 
-    async def test_retrieve_cannot_access_unselected_document(
-        self, settings_factory
-    ) -> None:
+    async def test_retrieve_cannot_access_unselected_document(self, settings_factory) -> None:
         settings = settings_factory(retrieval_score_threshold=0.0)
         embeddings = FakeEmbeddings()
         store = _make_store(settings)
@@ -157,9 +189,7 @@ class TestDocumentIsolationRetrieval:
         assert all(result.document_id == "doc-b" for result in results)
         assert not any(result.document_id == "doc-a" for result in results)
 
-    async def test_empty_document_ids_returns_nothing(
-        self, settings_factory
-    ) -> None:
+    async def test_empty_document_ids_returns_nothing(self, settings_factory) -> None:
         settings = settings_factory(retrieval_score_threshold=0.0)
         embeddings = FakeEmbeddings()
         store = _make_store(settings)
@@ -175,9 +205,7 @@ class TestDocumentIsolationRetrieval:
         )
         assert results == []
 
-    async def test_none_document_ids_searches_all_ready_documents(
-        self, settings_factory
-    ) -> None:
+    async def test_none_document_ids_searches_all_ready_documents(self, settings_factory) -> None:
         settings = settings_factory(retrieval_score_threshold=0.0)
         embeddings = FakeEmbeddings()
         store = _make_store(settings)
@@ -196,9 +224,7 @@ class TestDocumentIsolationRetrieval:
         ids = {result.document_id for result in results}
         assert ids == {"doc-a", "doc-b"}
 
-    async def test_retrieve_honor_document_id_metadata_filter(
-        self, settings_factory
-    ) -> None:
+    async def test_retrieve_honor_document_id_metadata_filter(self, settings_factory) -> None:
         settings = settings_factory(retrieval_score_threshold=0.0)
         embeddings = FakeEmbeddings()
         store = _make_store(settings)
@@ -215,9 +241,7 @@ class TestDocumentIsolationRetrieval:
         assert {hit.metadata.get("document_id") for hit in hits} == {"doc-b"}
         assert all(hit.metadata.get("filename") == "benefits_guide.pdf" for hit in hits)
 
-    async def test_deleted_document_cannot_be_retrieved(
-        self, settings_factory
-    ) -> None:
+    async def test_deleted_document_cannot_be_retrieved(self, settings_factory) -> None:
         settings = settings_factory(retrieval_score_threshold=0.0)
         embeddings = FakeEmbeddings()
         store = _make_store(settings)
@@ -254,14 +278,97 @@ class TestDocumentIsolationRetrieval:
 
 
 # ---------------------------------------------------------------------------
+# Adversarial retrieval — filter leaks and malformed metadata
+# ---------------------------------------------------------------------------
+
+
+class TestAdversarialRetrievalFiltering:
+    async def test_retrieve_discards_unselected_hit_and_preserves_ranking(
+        self, settings_factory
+    ) -> None:
+        settings = settings_factory(retrieval_score_threshold=0.0)
+        embeddings = FakeEmbeddings()
+        store = LeakyVectorStore(
+            [
+                _leaky_hit("selected low", score=0.88, page=3, document_id="doc-a"),
+                _leaky_hit("unselected leak", score=0.99, page=1, document_id="doc-b"),
+                _leaky_hit("selected high", score=0.95, page=2, document_id="doc-a"),
+                _leaky_hit("selected middle", score=0.91, page=1, document_id="doc-a"),
+            ]
+        )
+
+        results = await retrieve(
+            question="supply chain disruption",
+            document_ids=["doc-a"],
+            top_k=10,
+            settings=settings,
+            embeddings=embeddings,
+            vectorstore=store,
+        )
+
+        assert [result.text for result in results] == [
+            "selected high",
+            "selected middle",
+            "selected low",
+        ]
+        assert all(result.document_id == "doc-a" for result in results)
+        assert store.calls == [["doc-a"]]
+
+    async def test_retrieve_discards_missing_and_malformed_document_id_metadata(
+        self, settings_factory
+    ) -> None:
+        settings = settings_factory(retrieval_score_threshold=0.0)
+        embeddings = FakeEmbeddings()
+        store = LeakyVectorStore(
+            [
+                _leaky_hit("missing", score=0.99, page=1, include_document_id=False),
+                _leaky_hit("empty", score=0.98, page=2, document_id=""),
+                _leaky_hit("none", score=0.97, page=3, document_id=None),
+                _leaky_hit("malformed", score=0.96, page=4, document_id={"unexpected": "value"}),
+                _leaky_hit("valid", score=0.90, page=5, document_id="doc-a"),
+            ]
+        )
+
+        results = await retrieve(
+            question="supply chain disruption",
+            document_ids=["doc-a"],
+            top_k=10,
+            settings=settings,
+            embeddings=embeddings,
+            vectorstore=store,
+        )
+
+        assert [result.text for result in results] == ["valid"]
+        assert results[0].document_id == "doc-a"
+        assert results[0].page == 5
+
+    async def test_empty_document_selection_returns_nothing_even_with_leaky_hits(
+        self, settings_factory
+    ) -> None:
+        settings = settings_factory(retrieval_score_threshold=0.0)
+        embeddings = FakeEmbeddings()
+        store = LeakyVectorStore([_leaky_hit("leak", score=0.99, page=1, document_id="doc-a")])
+
+        results = await retrieve(
+            question="supply chain disruption",
+            document_ids=[],
+            top_k=10,
+            settings=settings,
+            embeddings=embeddings,
+            vectorstore=store,
+        )
+
+        assert results == []
+        assert store.calls == []
+
+
+# ---------------------------------------------------------------------------
 # Retrieval quality
 # ---------------------------------------------------------------------------
 
 
 class TestRetrievalQuality:
-    async def test_exact_keyword_match_returns_matching_chunk(
-        self, settings_factory
-    ) -> None:
+    async def test_exact_keyword_match_returns_matching_chunk(self, settings_factory) -> None:
         settings = settings_factory(retrieval_score_threshold=0.0)
         embeddings = FakeEmbeddings()
         store = _make_store(settings)
@@ -305,9 +412,7 @@ class TestRetrievalQuality:
             for result in results
         )
 
-    async def test_multi_chunk_and_multi_page_retrieval(
-        self, settings_factory
-    ) -> None:
+    async def test_multi_chunk_and_multi_page_retrieval(self, settings_factory) -> None:
         settings = settings_factory(retrieval_score_threshold=0.0)
         embeddings = FakeEmbeddings()
         store = _make_store(settings)
@@ -327,9 +432,7 @@ class TestRetrievalQuality:
         assert 1 in pages
         assert 2 in pages
 
-    async def test_ambiguous_single_term_stays_in_selected_document(
-        self, settings_factory
-    ) -> None:
+    async def test_ambiguous_single_term_stays_in_selected_document(self, settings_factory) -> None:
         settings = settings_factory(retrieval_score_threshold=0.0)
         embeddings = FakeEmbeddings()
         store = _make_store(settings)
@@ -347,9 +450,7 @@ class TestRetrievalQuality:
         assert results
         assert all(result.document_id == "doc-a" for result in results)
 
-    async def test_score_threshold_filters_chunks(
-        self, settings_factory
-    ) -> None:
+    async def test_score_threshold_filters_chunks(self, settings_factory) -> None:
         settings = settings_factory(retrieval_score_threshold=0.0)
         embeddings = FakeEmbeddings()
         store = _make_store(settings)
@@ -379,9 +480,7 @@ class TestRetrievalQuality:
         assert len(strict) <= len(loose)
         assert strict == []
 
-    async def test_context_budget_respects_max_tokens(
-        self, settings_factory
-    ) -> None:
+    async def test_context_budget_respects_max_tokens(self, settings_factory) -> None:
         settings = settings_factory(max_context_tokens=40)
         embeddings = FakeEmbeddings()
         store = _make_store(settings)
@@ -429,10 +528,7 @@ class TestCitationCorrectness:
             embeddings=app.state.embeddings,
             vectorstore=app.state.vectorstore,
         )
-        sources = {
-            (chunk.document_id, chunk.page, chunk.chunk_index): chunk
-            for chunk in chunks
-        }
+        sources = {(chunk.document_id, chunk.page, chunk.chunk_index): chunk for chunk in chunks}
 
         for citation in answer.citations:
             assert citation.document_id == doc_id
@@ -459,9 +555,7 @@ class TestCitationCorrectness:
             assert 1 <= citation.page <= 3
             assert citation.document_id == doc_id
 
-    async def test_citation_source_matches_actual_document(
-        self, client, app, pdf_factory
-    ) -> None:
+    async def test_citation_source_matches_actual_document(self, client, app, pdf_factory) -> None:
         doc_id = await upload_and_ingest(
             client, app, pdf_factory(RISK_PAGES), filename="risk_report.pdf"
         )
@@ -489,16 +583,46 @@ class TestCitationCorrectness:
         )
 
         service = await _chat_service(app)
-        answer = await service.answer(
-            ChatRequest(question="supply chain", document_ids=[doc_a])
-        )
+        answer = await service.answer(ChatRequest(question="supply chain", document_ids=[doc_a]))
         assert answer.citations
         assert all(c.document_id == doc_a for c in answer.citations)
         assert not any(c.document_id == doc_b for c in answer.citations)
 
-    async def test_stream_sources_match_response_citations(
+    async def test_multiple_selected_documents_are_returned_and_citations_are_scoped(
         self, client, app, pdf_factory
     ) -> None:
+        doc_a = await upload_and_ingest(
+            client, app, pdf_factory(RISK_PAGES), filename="risk_report.pdf"
+        )
+        doc_b = await upload_and_ingest(
+            client, app, pdf_factory(BENEFITS_PAGES), filename="benefits_guide.pdf"
+        )
+        doc_c = await upload_and_ingest(
+            client, app, pdf_factory(UNRELATED_PAGES), filename="unrelated.pdf"
+        )
+        question = "supply chain currency employee benefits insurance paid time off"
+
+        chunks = await retrieve(
+            question=question,
+            document_ids=[doc_a, doc_b],
+            top_k=10,
+            settings=app.state.settings,
+            embeddings=app.state.embeddings,
+            vectorstore=app.state.vectorstore,
+        )
+
+        assert chunks
+        assert {chunk.document_id for chunk in chunks} == {doc_a, doc_b}
+        assert doc_c not in {chunk.document_id for chunk in chunks}
+
+        service = await _chat_service(app)
+        answer = await service.answer(ChatRequest(question=question, document_ids=[doc_a, doc_b]))
+
+        assert answer.citations
+        assert {citation.document_id for citation in answer.citations} == {doc_a, doc_b}
+        assert doc_c not in {citation.document_id for citation in answer.citations}
+
+    async def test_stream_sources_match_response_citations(self, client, app, pdf_factory) -> None:
         doc_id = await upload_and_ingest(
             client, app, pdf_factory(RISK_PAGES), filename="risk_report.pdf"
         )
@@ -508,10 +632,7 @@ class TestCitationCorrectness:
             ChatRequest(question="supply chain disruption", document_ids=[doc_id])
         )
 
-        events = [
-            event
-            async for event, _data in service.stream_prepared(prepared)
-        ]
+        events = [event async for event in service.stream_prepared(prepared)]
         source_events = [e for e in events if e[0] == "sources"]
         assert source_events, "stream must emit a sources event before tokens"
         stream_citations = source_events[0][1]["citations"]
@@ -548,9 +669,7 @@ class TestCitationCorrectness:
         assistant = messages[1]
         assert assistant["role"] == "assistant"
         assert len(assistant["citations"]) == len(body["citations"])
-        for persisted, returned in zip(
-            assistant["citations"], body["citations"], strict=True
-        ):
+        for persisted, returned in zip(assistant["citations"], body["citations"], strict=True):
             assert persisted["document_id"] == returned["document_id"]
             assert persisted["page"] == returned["page"]
             assert persisted["index"] == returned["index"]

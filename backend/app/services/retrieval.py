@@ -48,12 +48,16 @@ async def retrieve(
 
     results: list[RetrievedChunk] = []
     seen: set[tuple[str, int, int]] = set()
+    requested_ids: set[str] = set(document_ids) if document_ids else set()
     for hit in sorted(hits, key=lambda item: item.score, reverse=True):
         if hit.score < settings.retrieval_score_threshold:
             continue
         metadata = hit.metadata
         document_id = str(metadata.get("document_id", ""))
         if not document_id:
+            continue
+        # Defense-in-depth: only include results whose document_id is in the requested set.
+        if document_ids is not None and document_id not in requested_ids:
             continue
         page = int(metadata.get("page", 0))
         chunk_index = int(metadata.get("chunk_index", 0))

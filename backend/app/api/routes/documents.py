@@ -17,7 +17,12 @@ from app.core.errors import (
     UnsupportedMediaTypeError,
 )
 from app.core.ratelimit import enforce_upload_rate_limit
-from app.core.security import looks_like_pdf, require_api_key, sanitize_filename
+from app.core.security import (
+    looks_like_pdf,
+    require_api_key,
+    sanitize_filename,
+    validate_document_id,
+)
 from app.db.models import Document, DocumentStatus
 from app.integrations.vectorstore import VectorStore
 from app.repositories.library import (
@@ -127,6 +132,7 @@ async def get_document_route(
     document_id: str,
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> Document:
+    validate_document_id(document_id)
     document = await get_document(session, document_id)
     if document is None:
         raise NotFoundError("Document not found.", code="document_not_found")
@@ -140,6 +146,7 @@ async def delete_document_route(
     storage: Annotated[LocalStorage, Depends(get_storage)],
     vectorstore: Annotated[VectorStore, Depends(get_vectorstore)],
 ) -> Response:
+    validate_document_id(document_id)
     document = await get_document(session, document_id)
     if document is None:
         raise NotFoundError("Document not found.", code="document_not_found")
@@ -170,6 +177,7 @@ async def retry_document_route(
     session: Annotated[AsyncSession, Depends(get_session)],
     worker: Annotated[IngestionWorker | None, Depends(get_worker)],
 ) -> Document:
+    validate_document_id(document_id)
     document = await get_document(session, document_id)
     if document is None:
         raise NotFoundError("Document not found.", code="document_not_found")
@@ -194,6 +202,7 @@ async def get_document_file(
     session: Annotated[AsyncSession, Depends(get_session)],
     storage: Annotated[LocalStorage, Depends(get_storage)],
 ) -> FileResponse:
+    validate_document_id(document_id)
     document = await get_document(session, document_id)
     if document is None:
         raise NotFoundError("Document not found.", code="document_not_found")
