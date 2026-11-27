@@ -8,6 +8,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
+from app.core.document_locks import DocumentLocks
 from app.db.session import Database
 from app.integrations.vectorstore import VectorStore
 from app.services.chat import ChatService
@@ -46,6 +47,10 @@ def get_llm(request: Request) -> BaseChatModel | None:
 
 def get_worker(request: Request) -> IngestionWorker | None:
     return request.app.state.worker
+
+
+def get_document_locks(request: Request) -> DocumentLocks:
+    return request.app.state.document_locks
 
 
 def get_chat_service(request: Request) -> ChatService:

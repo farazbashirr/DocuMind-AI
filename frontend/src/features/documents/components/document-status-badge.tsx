@@ -11,6 +11,7 @@ const CONFIG: Record<
   processing: { label: "Processing", variant: "warning", icon: Loader2 },
   ready: { label: "Ready", variant: "success", icon: CheckCircle2 },
   failed: { label: "Failed", variant: "destructive", icon: AlertCircle },
+  deleting: { label: "Deleting", variant: "warning", icon: Clock },
 };
 
 export function DocumentStatusBadge({ status }: { status: DocumentStatus }) {

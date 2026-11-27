@@ -8,7 +8,7 @@ export interface Citation {
   snippet: string;
 }
 
-export type DocumentStatus = "queued" | "processing" | "ready" | "failed";
+export type DocumentStatus = "queued" | "processing" | "ready" | "failed" | "deleting";
 
 export interface DocumentOut {
   id: string;

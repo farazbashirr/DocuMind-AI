@@ -13,4 +13,9 @@ describe("DocumentStatusBadge", () => {
     render(<DocumentStatusBadge status="failed" />);
     expect(screen.getByText("Failed")).toBeInTheDocument();
   });
+
+  it("renders pending deletion distinctly", () => {
+    render(<DocumentStatusBadge status="deleting" />);
+    expect(screen.getByText("Deleting")).toBeInTheDocument();
+  });
 });

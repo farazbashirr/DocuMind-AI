@@ -12,6 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.router import api_router
 from app.core.config import Settings, get_settings
+from app.core.document_locks import DocumentLocks
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import BodySizeLimitMiddleware, RequestContextMiddleware
@@ -70,6 +71,7 @@ def create_app(
         app.state.embeddings = resolved_embeddings
         app.state.llm = resolved_llm
         app.state.storage = storage
+        app.state.document_locks = DocumentLocks()
         app.state.worker = None
         app.state.rate_limiter = RateLimiter()
 
@@ -81,6 +83,7 @@ def create_app(
                 embeddings=resolved_embeddings,
                 vectorstore=vectorstore,
                 storage=storage,
+                locks=app.state.document_locks,
             )
             await worker.start()
             app.state.worker = worker
@@ -127,7 +130,7 @@ def create_app(
         allow_credentials=False,
         allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type", "X-API-Key", "X-Request-ID"],
-        expose_headers=["X-Request-ID"],
+        expose_headers=["X-Request-ID", "Retry-After"],
     )
 
     register_exception_handlers(app)

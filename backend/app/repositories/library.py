@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
+from typing import cast
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -66,6 +68,48 @@ async def get_documents_by_ids(session: AsyncSession, ids: list[str]) -> list[Do
         return []
     result = await session.execute(select(Document).where(Document.id.in_(ids)))
     return list(result.scalars().all())
+
+
+async def queue_failed_document(session: AsyncSession, document_id: str) -> bool:
+    """Atomically move a failed document back to queued.
+
+    Returns True only for the request that won the conditional update.
+    """
+    result = await session.execute(
+        update(Document)
+        .where(Document.id == document_id, Document.status == DocumentStatus.FAILED)
+        .values(
+            status=DocumentStatus.QUEUED,
+            error_code=None,
+            error_message=None,
+        )
+    )
+    return cast(CursorResult, result).rowcount == 1
+
+
+async def update_document_status_if_not_deleting(
+    session: AsyncSession,
+    document_id: str,
+    *,
+    status: str,
+    error_code: str | None = None,
+    error_message: str | None = None,
+    clear_error: bool = True,
+) -> bool:
+    """Conditionally update document status, never reviving a delete tombstone."""
+    values: dict[str, str | None] = {"status": status}
+    if clear_error:
+        values["error_code"] = error_code
+        values["error_message"] = error_message[:500] if error_message is not None else None
+    result = await session.execute(
+        update(Document)
+        .where(
+            Document.id == document_id,
+            Document.status != DocumentStatus.DELETING,
+        )
+        .values(**values)
+    )
+    return cast(CursorResult, result).rowcount == 1
 
 
 def new_job(document_id: str) -> IngestionJob:

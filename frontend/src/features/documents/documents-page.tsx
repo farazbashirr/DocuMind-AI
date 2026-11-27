@@ -22,6 +22,7 @@ const FILTERS: Array<{ value: DocumentStatus | "all"; label: string }> = [
   { value: "processing", label: "Processing" },
   { value: "queued", label: "Queued" },
   { value: "failed", label: "Failed" },
+  { value: "deleting", label: "Deleting" },
 ];
 
 export function DocumentsPage() {

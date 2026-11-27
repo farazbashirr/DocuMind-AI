@@ -8,8 +8,9 @@ from langchain_core.embeddings import Embeddings
 from sqlalchemy import select
 
 from app.core.config import Settings
+from app.core.document_locks import DocumentLocks
 from app.core.errors import AppError
-from app.db.models import DocumentStatus, IngestionJob, JobStatus
+from app.db.models import Document, DocumentStatus, IngestionJob, JobStatus
 from app.db.session import Database
 from app.integrations.vectorstore import VectorStore
 from app.repositories.library import (
@@ -18,7 +19,9 @@ from app.repositories.library import (
     mark_job_running,
     mark_job_succeeded,
     next_queued_job,
+    update_document_status_if_not_deleting,
 )
+from app.services.deletion import cleanup_document
 from app.services.ingestion import ingest_document
 from app.services.storage import LocalStorage
 
@@ -40,18 +43,21 @@ class IngestionWorker:
         embeddings: Embeddings | None,
         vectorstore: VectorStore,
         storage: LocalStorage,
+        locks: DocumentLocks | None = None,
     ) -> None:
         self.db = db
         self.settings = settings
         self.embeddings = embeddings
         self.vectorstore = vectorstore
         self.storage = storage
+        self.locks = locks or DocumentLocks()
         self._event = asyncio.Event()
         self._task: asyncio.Task | None = None
         self._stopping = False
 
     async def start(self) -> None:
         await self._reconcile()
+        await self._reconcile_deletions()
         self._task = asyncio.create_task(self._run(), name="ingestion-worker")
         logger.info("ingestion worker started")
 
@@ -78,23 +84,61 @@ class IngestionWorker:
                     job.status = JobStatus.FAILED
                     job.error_code = "ingestion_failed"
                     job.error_message = "Processing was interrupted too many times."
-                    document = await get_document(session, job.document_id)
-                    if document is not None:
-                        document.status = DocumentStatus.FAILED
-                        document.error_code = job.error_code
-                        document.error_message = job.error_message
+                    await update_document_status_if_not_deleting(
+                        session,
+                        job.document_id,
+                        status=DocumentStatus.FAILED,
+                        error_code=job.error_code,
+                        error_message=job.error_message,
+                    )
                 else:
                     job.status = JobStatus.QUEUED
-                    document = await get_document(session, job.document_id)
-                    if document is not None:
-                        document.status = DocumentStatus.QUEUED
+                    await update_document_status_if_not_deleting(
+                        session,
+                        job.document_id,
+                        status=DocumentStatus.QUEUED,
+                        clear_error=False,
+                    )
             await session.commit()
+
+    async def _reconcile_deletions(self) -> None:
+        async with self.db.session() as session:
+            result = await session.execute(
+                select(Document.id).where(Document.status == DocumentStatus.DELETING)
+            )
+            document_ids = list(result.scalars().all())
+
+        for document_id in document_ids:
+            try:
+                async with self.locks.hold(document_id):
+                    async with self.db.session() as session:
+                        document = await get_document(session, document_id)
+                    if document is None:
+                        continue
+                    await cleanup_document(
+                        document_id=document_id,
+                        db=self.db,
+                        storage=self.storage,
+                        vectorstore=self.vectorstore,
+                    )
+            except Exception:
+                logger.exception(
+                    "deletion reconciliation failed", extra={"document_id": document_id}
+                )
 
     async def _run(self) -> None:
         while not self._stopping:
             self._event.clear()
-            processed = await self._process_next()
+            try:
+                processed = await self._process_next()
+            except Exception:
+                logger.exception("worker job processing crashed")
+                processed = False
             if not processed:
+                try:
+                    await self._reconcile_deletions()
+                except Exception:
+                    logger.exception("worker deletion reconciliation crashed")
                 try:
                     await asyncio.wait_for(self._event.wait(), timeout=5)
                 except TimeoutError:
@@ -107,12 +151,14 @@ class IngestionWorker:
                 return False
             if job.attempts >= self.settings.ingestion_max_attempts:
                 await mark_job_failed(session, job, "ingestion_failed", "Retry limit reached.")
-                document = await get_document(session, job.document_id)
-                if document is not None:
-                    document.status = DocumentStatus.FAILED
-                    document.error_code = "ingestion_failed"
-                    document.error_message = "Retry limit reached."
-                    await session.commit()
+                await update_document_status_if_not_deleting(
+                    session,
+                    job.document_id,
+                    status=DocumentStatus.FAILED,
+                    error_code="ingestion_failed",
+                    error_message="Retry limit reached.",
+                )
+                await session.commit()
                 return True
             await mark_job_running(session, job)
             job_id = job.id
@@ -126,6 +172,7 @@ class IngestionWorker:
                 embeddings=self.embeddings,
                 vectorstore=self.vectorstore,
                 storage=self.storage,
+                locks=self.locks,
             )
         except AppError as exc:
             async with self.db.session() as session:

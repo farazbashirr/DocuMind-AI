@@ -17,7 +17,7 @@ export const documentKeys = {
   detail: (id: string) => ["documents", "detail", id] as const,
 };
 
-const ACTIVE_STATUSES = new Set(["queued", "processing"]);
+const ACTIVE_STATUSES = new Set(["queued", "processing", "deleting"]);
 
 export function useDocuments(params: DocumentListParams) {
   return useQuery({

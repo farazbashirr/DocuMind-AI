@@ -1,21 +1,25 @@
 from __future__ import annotations
 
-import logging
 import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Query, Response, UploadFile, status
 from fastapi.responses import FileResponse
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_app_settings, get_session, get_storage, get_vectorstore, get_worker
-from app.core.config import Settings
-from app.core.errors import (
-    AppError,
-    ConflictError,
-    NotFoundError,
-    UnsupportedMediaTypeError,
+from app.api.deps import (
+    get_app_settings,
+    get_db,
+    get_document_locks,
+    get_session,
+    get_storage,
+    get_vectorstore,
+    get_worker,
 )
+from app.core.config import Settings
+from app.core.document_locks import DocumentLocks
+from app.core.errors import ConflictError, NotFoundError, UnsupportedMediaTypeError
 from app.core.ratelimit import enforce_upload_rate_limit
 from app.core.security import (
     looks_like_pdf,
@@ -24,18 +28,19 @@ from app.core.security import (
     validate_document_id,
 )
 from app.db.models import Document, DocumentStatus
+from app.db.session import Database
 from app.integrations.vectorstore import VectorStore
 from app.repositories.library import (
     get_document,
     get_document_by_hash,
     list_documents,
     new_job,
+    queue_failed_document,
 )
 from app.schemas.documents import DocumentListOut, DocumentOut
+from app.services.deletion import cleanup_document
 from app.services.storage import LocalStorage
 from app.workers.ingestion_worker import IngestionWorker
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/documents",
@@ -96,7 +101,19 @@ async def upload_document(
     )
     session.add(document)
     session.add(new_job(document.id))
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        # The unique sha256 constraint is the final arbiter for concurrent uploads.
+        await session.rollback()
+        existing = await get_document_by_hash(session, sha256)
+        storage.delete(stored_name)
+        extra = {"existing_document_id": existing.id} if existing is not None else {}
+        raise ConflictError(
+            "This PDF has already been uploaded.",
+            code="duplicate_document",
+            extra=extra,
+        ) from exc
     await session.refresh(document)
 
     if worker is not None:
@@ -139,32 +156,62 @@ async def get_document_route(
     return document
 
 
-@router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{document_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={
+        status.HTTP_202_ACCEPTED: {
+            "description": (
+                "Deletion accepted but cleanup is incomplete. The document remains in "
+                "`deleting` state; retry after the interval in `Retry-After`."
+            ),
+            "headers": {
+                "Retry-After": {
+                    "description": "Seconds to wait before retrying deletion.",
+                    "schema": {"type": "integer", "example": 5},
+                }
+            },
+        }
+    },
+)
 async def delete_document_route(
     document_id: str,
     session: Annotated[AsyncSession, Depends(get_session)],
+    db: Annotated[Database, Depends(get_db)],
     storage: Annotated[LocalStorage, Depends(get_storage)],
     vectorstore: Annotated[VectorStore, Depends(get_vectorstore)],
+    locks: Annotated[DocumentLocks, Depends(get_document_locks)],
 ) -> Response:
+    """Delete a document after vector, file, and database cleanup succeeds.
+
+    A `202` means deletion was accepted but cleanup is incomplete; the document
+    remains tombstoned as `deleting` and `Retry-After` gives the retry interval.
+    """
     validate_document_id(document_id)
-    document = await get_document(session, document_id)
-    if document is None:
-        raise NotFoundError("Document not found.", code="document_not_found")
+    async with locks.hold(document_id):
+        document = await get_document(session, document_id)
+        if document is None:
+            raise NotFoundError("Document not found.", code="document_not_found")
 
-    try:
-        await vectorstore.delete_document(document.id)
-    except Exception as exc:
-        logger.exception("vector deletion failed", extra={"document_id": document.id})
-        raise AppError(
-            "The document index could not be deleted. Try again.",
-            status_code=500,
-            code="vector_delete_failed",
-        ) from exc
+        if document.status != DocumentStatus.DELETING:
+            document.status = DocumentStatus.DELETING
+            document.error_code = None
+            document.error_message = None
+            await session.commit()
 
-    storage.delete(document.storage_path)
-    await session.delete(document)
-    await session.commit()
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+        completed = await cleanup_document(
+            document_id=document_id,
+            db=db,
+            storage=storage,
+            vectorstore=vectorstore,
+        )
+
+    if completed:
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+    return Response(
+        status_code=status.HTTP_202_ACCEPTED,
+        headers={"Retry-After": "5"},
+    )
 
 
 @router.post(
@@ -181,12 +228,11 @@ async def retry_document_route(
     document = await get_document(session, document_id)
     if document is None:
         raise NotFoundError("Document not found.", code="document_not_found")
-    if document.status != DocumentStatus.FAILED:
+    if not await queue_failed_document(session, document_id):
         raise ConflictError("Only failed documents can be retried.", code="document_not_failed")
 
-    document.status = DocumentStatus.QUEUED
-    document.error_code = None
-    document.error_message = None
+    document = await get_document(session, document_id)
+    assert document is not None
     session.add(new_job(document.id))
     await session.commit()
     await session.refresh(document)

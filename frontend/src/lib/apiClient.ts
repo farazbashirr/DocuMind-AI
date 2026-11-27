@@ -53,7 +53,11 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
 
   if (!response.ok) throw await toApiError(response);
   if (response.status === 204) return undefined as T;
-  return (await response.json()) as T;
+  // Successful responses can be intentionally empty (for example, a 202
+  // deletion that was accepted but is still being cleaned up).
+  const body = await response.text();
+  if (!body.trim()) return undefined as T;
+  return JSON.parse(body) as T;
 }
 
 /** Uploads with progress reporting; XHR is required for upload progress events. */

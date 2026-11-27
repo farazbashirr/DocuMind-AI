@@ -63,6 +63,31 @@ describe("apiFetch", () => {
     await expect(apiFetch("/documents/x", { method: "DELETE" })).resolves.toBeUndefined();
   });
 
+  it("returns undefined for empty 202 responses", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 202 })));
+    await expect(apiFetch("/documents/x", { method: "DELETE" })).resolves.toBeUndefined();
+  });
+
+  it("parses JSON success bodies for non-204 statuses", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(jsonResponse({ id: "doc-1", status: "deleting" }, 202)),
+    );
+    await expect(apiFetch<{ id: string; status: string }>("/documents/doc-1")).resolves.toEqual({
+      id: "doc-1",
+      status: "deleting",
+    });
+  });
+
+  it("rejects non-2xx responses with empty bodies", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 500 })));
+    await expect(apiFetch("/documents/x")).rejects.toMatchObject({
+      name: "ApiError",
+      status: 500,
+      code: "request_failed",
+    });
+  });
+
   it("wraps network failures", async () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("failed to fetch")));
 

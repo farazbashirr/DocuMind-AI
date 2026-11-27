@@ -163,5 +163,6 @@ async def upload_and_ingest(
         embeddings=app.state.embeddings,
         vectorstore=app.state.vectorstore,
         storage=app.state.storage,
+        locks=app.state.document_locks,
     )
     return document_id
