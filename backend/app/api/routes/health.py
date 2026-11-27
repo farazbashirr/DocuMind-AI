@@ -35,7 +35,7 @@ async def ready(
     except Exception as exc:
         raise ServiceUnavailableError("The database or vector store is not reachable.") from exc
 
-    if not settings.openai_configured:
+    if not settings.provider_configured:
         raise ServiceUnavailableError(
             "LLM and embedding provider credentials are not configured.",
             extra={
