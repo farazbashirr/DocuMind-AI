@@ -1,0 +1,165 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --color-background: #f8fafc;
+  --color-foreground: #0f172a;
+  --color-card: #ffffff;
+  --color-card-foreground: #0f172a;
+  --color-muted: #f1f5f9;
+  --color-muted-foreground: #64748b;
+  --color-border: #e2e8f0;
+  --color-input: #e2e8f0;
+  --color-primary: #4f46e5;
+  --color-primary-foreground: #ffffff;
+  --color-secondary: #eef2ff;
+  --color-secondary-foreground: #3730a3;
+  --color-accent: #f1f5f9;
+  --color-accent-foreground: #0f172a;
+  --color-destructive: #dc2626;
+  --color-destructive-foreground: #ffffff;
+  --color-ring: #6366f1;
+  --color-sidebar: #ffffff;
+  --color-sidebar-foreground: #334155;
+  --radius-sm: 0.375rem;
+  --radius-md: 0.5rem;
+  --radius-lg: 0.75rem;
+  --radius-xl: 1rem;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+}
+
+.dark {
+  --color-background: #070b14;
+  --color-foreground: #e2e8f0;
+  --color-card: #0d1424;
+  --color-card-foreground: #e2e8f0;
+  --color-muted: #111a2c;
+  --color-muted-foreground: #94a3b8;
+  --color-border: #1e293b;
+  --color-input: #1e293b;
+  --color-primary: #6366f1;
+  --color-primary-foreground: #ffffff;
+  --color-secondary: #172554;
+  --color-secondary-foreground: #c7d2fe;
+  --color-accent: #111a2c;
+  --color-accent-foreground: #e2e8f0;
+  --color-destructive: #ef4444;
+  --color-destructive-foreground: #ffffff;
+  --color-ring: #818cf8;
+  --color-sidebar: #0a1020;
+  --color-sidebar-foreground: #cbd5e1;
+}
+
+@layer base {
+  * {
+    border-color: var(--color-border);
+  }
+
+  html {
+    color-scheme: light;
+  }
+
+  html.dark {
+    color-scheme: dark;
+  }
+
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+  }
+
+  button,
+  [role="button"] {
+    cursor: pointer;
+  }
+
+  ::selection {
+    background: color-mix(in oklab, var(--color-primary) 24%, transparent);
+  }
+}
+
+@layer components {
+  .prose-doc {
+    @apply text-[0.95rem] leading-7;
+  }
+
+  .prose-doc p {
+    @apply my-2;
+  }
+
+  .prose-doc ul {
+    @apply my-2 list-disc space-y-1 pl-5;
+  }
+
+  .prose-doc ol {
+    @apply my-2 list-decimal space-y-1 pl-5;
+  }
+
+  .prose-doc h1,
+  .prose-doc h2,
+  .prose-doc h3 {
+    @apply mt-4 mb-2 font-semibold;
+  }
+
+  .prose-doc code {
+    @apply rounded bg-muted px-1.5 py-0.5 text-[0.85em];
+  }
+
+  .prose-doc pre {
+    @apply my-3 overflow-x-auto rounded-lg bg-muted p-3 text-xs;
+  }
+
+  .prose-doc pre code {
+    @apply bg-transparent p-0;
+  }
+
+  .prose-doc a {
+    @apply text-primary underline underline-offset-2;
+  }
+
+  .prose-doc table {
+    @apply my-3 w-full border-collapse text-sm;
+  }
+
+  .prose-doc th,
+  .prose-doc td {
+    @apply border border-border px-2 py-1 text-left;
+  }
+}
+
+.scrollbar-thin {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-border) transparent;
+}
+
+.scrollbar-thin::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.scrollbar-thin::-webkit-scrollbar-thumb {
+  background: var(--color-border);
+  border-radius: 999px;
+}
+
+@keyframes documind-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-up {
+  animation: documind-fade-up 160ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-fade-up {
+    animation: none;
+  }
+}

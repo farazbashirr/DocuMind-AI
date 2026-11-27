@@ -1,0 +1,27 @@
+# Web framework
+fastapi==0.165.0
+uvicorn[standard]==0.54.0
+python-multipart==0.0.34
+
+# Configuration / validation
+pydantic==2.14.4
+pydantic-settings==2.16.3
+
+# AI / RAG (LangChain 1.x)
+langchain-core==1.8.5
+langchain-openai==1.8.5
+langchain-google-genai==4.5.3
+langchain-chroma==1.2.0
+langchain-text-splitters==1.2.0
+chromadb==1.5.9
+openai==3.59.0
+tiktoken==0.14.0
+tenacity==9.1.4
+
+# PDF processing
+pypdf==7.1.1
+
+# Persistence
+sqlalchemy[asyncio]==2.1.9
+aiosqlite==0.22.1
+alembic==1.20.1
