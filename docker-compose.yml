@@ -45,6 +45,7 @@ services:
   frontend:
     build:
       context: ./frontend
+      dockerfile: Dockerfile.compose
       args:
         VITE_API_BASE_URL: /api/v1
     image: documind-frontend:local
