@@ -19,7 +19,7 @@ from app.services.retrieval import retrieve
 # ---------------------------------------------------------------------------
 
 
-def test_build_embeddings_google_sets_httpx_timeout(settings_factory) -> None:
+def test_build_embeddings_google_avoids_duplicate_aiohttp_timeout(settings_factory) -> None:
     settings = settings_factory(
         embedding_provider="google",
         google_api_key="test-key",
@@ -29,7 +29,11 @@ def test_build_embeddings_google_sets_httpx_timeout(settings_factory) -> None:
     emb = build_embeddings(settings)
     assert emb is not None
     assert isinstance(emb, GoogleGenerativeAIEmbeddings)
-    assert emb.client_args == {"timeout": 1.5}
+
+    # google-genai splats these args into aiohttp.ClientSession.request(). A
+    # "timeout" key here would collide with the SDK's own timeout= argument.
+    assert not emb.client_args
+    assert "timeout" not in emb.client._api_client._async_client_session_request_args
 
 
 def test_build_embeddings_openai_sets_timeout(settings_factory) -> None:

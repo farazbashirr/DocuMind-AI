@@ -18,17 +18,16 @@ def build_embeddings(settings: Settings) -> Embeddings | None:
         return None
 
     if settings.embedding_provider == "google":
-        # GoogleGenerativeAIEmbeddings exposes no top-level timeout/retry fields.
-        # The installed integration forwards client_args to the underlying httpx
-        # client, so the httpx timeout (seconds) is the effective client-level
-        # bound. SDK-level retry attempts are not explicitly configured here;
-        # the service-level asyncio.wait_for() deadline remains the authoritative
-        # bound.
+        # Do not pass "timeout" through client_args. google-genai 3.6.x forwards
+        # async_client_args into aiohttp.ClientSession.request() alongside its own
+        # per-request timeout, which raises "multiple values for keyword argument
+        # 'timeout'". The authoritative EMBEDDING_TIMEOUT_SECONDS bound is the
+        # asyncio.wait_for() already applied around every embedding call in the
+        # retrieval and ingestion services.
         return GoogleGenerativeAIEmbeddings(
             model=settings.embedding_model,
             api_key=api_key,
             output_dimensionality=settings.embedding_dimensions,
-            client_args={"timeout": settings.embedding_timeout_seconds},
         )
     return OpenAIEmbeddings(
         model=settings.embedding_model,
