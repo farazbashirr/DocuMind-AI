@@ -99,13 +99,19 @@ class ChatService:
         embeddings: Embeddings | None,
         llm: BaseChatModel | None,
         vectorstore: VectorStore,
+        embedding_semaphore: asyncio.Semaphore | None = None,
+        llm_semaphore: asyncio.Semaphore | None = None,
     ) -> None:
         self.db = db
         self.settings = settings
         self.embeddings = embeddings
         self.llm = llm
         self.vectorstore = vectorstore
-        self._semaphore = asyncio.Semaphore(max(1, settings.llm_max_concurrency))
+        self.embedding_semaphore = embedding_semaphore
+        self.llm_semaphore = llm_semaphore or asyncio.Semaphore(
+            max(1, settings.llm_max_concurrency)
+        )
+        self._semaphore = self.llm_semaphore
 
     @property
     def can_answer(self) -> bool:
@@ -186,6 +192,7 @@ class ChatService:
             settings=self.settings,
             embeddings=self.embeddings,
             vectorstore=self.vectorstore,
+            embedding_semaphore=self.embedding_semaphore,
         )
 
     async def _invoke(self, messages: list[BaseMessage]) -> Any:
@@ -196,7 +203,10 @@ class ChatService:
             )
         try:
             async with self._semaphore:
-                return await self.llm.ainvoke(messages)
+                return await asyncio.wait_for(
+                    self.llm.ainvoke(messages),
+                    timeout=self.settings.llm_timeout_seconds,
+                )
         except Exception as exc:
             logger.exception("llm invocation failed")
             raise LLMError("The language model request failed. Try again.") from exc
@@ -283,18 +293,31 @@ class ChatService:
             )
 
         try:
-            async with self._semaphore:
-                async for chunk in self.llm.astream(messages):
-                    delta = content_to_text(getattr(chunk, "content", ""))
-                    if delta:
-                        buffer.append(delta)
-                        yield ("token", {"delta": delta})
-                    chunk_usage = getattr(chunk, "usage_metadata", None)
-                    if chunk_usage:
-                        usage = Usage(
-                            prompt_tokens=chunk_usage.get("input_tokens"),
-                            completion_tokens=chunk_usage.get("output_tokens"),
-                        )
+            async with asyncio.timeout(self.settings.llm_streaming_timeout_seconds):
+                async with self._semaphore:
+                    async for chunk in self.llm.astream(messages):
+                        delta = content_to_text(getattr(chunk, "content", ""))
+                        if delta:
+                            buffer.append(delta)
+                            yield ("token", {"delta": delta})
+                        chunk_usage = getattr(chunk, "usage_metadata", None)
+                        if chunk_usage:
+                            usage = Usage(
+                                prompt_tokens=chunk_usage.get("input_tokens"),
+                                completion_tokens=chunk_usage.get("output_tokens"),
+                            )
+        except TimeoutError as exc:
+            partial = "".join(buffer)
+            if partial:
+                await self._persist(
+                    prepared,
+                    text=partial,
+                    citations=citations,
+                    usage=usage,
+                    latency_ms=int((time.perf_counter() - started) * 1000),
+                )
+            logger.exception("llm streaming timed out")
+            raise LLMError("The language model stream timed out. Try again.") from exc
         except Exception as exc:
             partial = "".join(buffer)
             if partial:

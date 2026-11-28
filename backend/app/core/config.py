@@ -3,6 +3,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlparse
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -27,6 +28,9 @@ class Settings(BaseSettings):
     environment: Literal["development", "test", "production"] = "development"
     debug: bool = False
     api_prefix: str = "/api/v1"
+    # Interactive docs are a development convenience. Production starts with them
+    # disabled unless DOCS_ENABLED=true is explicitly configured.
+    docs_enabled: bool | None = None
     cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:5173"])
 
     # Auth (optional in the single-tenant MVP)
@@ -55,6 +59,10 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = 60.0
     llm_max_retries: int = 2
     llm_max_concurrency: int = 4
+    llm_streaming_timeout_seconds: float = Field(default=120.0, gt=0)
+    embedding_timeout_seconds: float = Field(default=60.0, gt=0)
+    embedding_max_concurrency: int = Field(default=4, ge=1)
+    ingestion_job_timeout_seconds: float = Field(default=300.0, gt=0)
 
     # Ingestion / RAG
     chunk_size_tokens: int = 512
@@ -119,6 +127,8 @@ class Settings(BaseSettings):
     def _validate(self) -> Settings:
         if self.log_json is None:
             object.__setattr__(self, "log_json", self.environment == "production")
+        if self.docs_enabled is None:
+            object.__setattr__(self, "docs_enabled", self.environment != "production")
         if self.chunk_overlap_tokens >= self.chunk_size_tokens:
             raise ValueError("CHUNK_OVERLAP_TOKENS must be smaller than CHUNK_SIZE_TOKENS")
         if self.environment == "production":
@@ -138,8 +148,14 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "OPENAI_API_KEY is required in production when EMBEDDING_PROVIDER=openai"
                 )
-            if "*" in self.cors_origins:
+            if any("*" in origin for origin in self.cors_origins):
                 raise ValueError("Wildcard CORS origins are not allowed in production")
+            for origin in self.cors_origins:
+                parsed = urlparse(origin)
+                if parsed.scheme != "https" or not parsed.netloc:
+                    raise ValueError(
+                        f"CORS origins must be absolute HTTPS URLs in production: {origin!r}"
+                    )
             if self.debug:
                 raise ValueError("DEBUG must be false in production")
         return self

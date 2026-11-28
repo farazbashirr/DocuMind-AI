@@ -112,6 +112,35 @@ async def update_document_status_if_not_deleting(
     return cast(CursorResult, result).rowcount == 1
 
 
+async def update_document_status_if_processing(
+    session: AsyncSession,
+    document_id: str,
+    *,
+    status: str,
+    error_code: str | None = None,
+    error_message: str | None = None,
+) -> bool:
+    """Conditionally update a document only while it is still PROCESSING.
+
+    Timeout handling uses this so a document that already reached a terminal
+    state (READY, FAILED, DELETING) is never downgraded. Returns True only when
+    exactly one PROCESSING row was updated.
+    """
+    result = await session.execute(
+        update(Document)
+        .where(
+            Document.id == document_id,
+            Document.status == DocumentStatus.PROCESSING,
+        )
+        .values(
+            status=status,
+            error_code=error_code,
+            error_message=error_message[:500] if error_message is not None else None,
+        )
+    )
+    return cast(CursorResult, result).rowcount == 1
+
+
 def new_job(document_id: str) -> IngestionJob:
     return IngestionJob(
         id=str(uuid.uuid4()),

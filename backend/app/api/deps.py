@@ -60,4 +60,6 @@ def get_chat_service(request: Request) -> ChatService:
         embeddings=request.app.state.embeddings,
         llm=request.app.state.llm,
         vectorstore=request.app.state.vectorstore,
+        embedding_semaphore=getattr(request.app.state, "embedding_semaphore", None),
+        llm_semaphore=getattr(request.app.state, "llm_semaphore", None),
     )

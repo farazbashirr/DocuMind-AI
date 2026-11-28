@@ -18,13 +18,17 @@ def build_embeddings(settings: Settings) -> Embeddings | None:
         return None
 
     if settings.embedding_provider == "google":
-        # GoogleGenerativeAIEmbeddings applies output_dimensionality (Matryoshka
-        # truncation) on every embed call. Batching is handled by the caller
-        # (embedding_batch_size) and by the underlying embed_documents batch.
+        # GoogleGenerativeAIEmbeddings exposes no top-level timeout/retry fields.
+        # The installed integration forwards client_args to the underlying httpx
+        # client, so the httpx timeout (seconds) is the effective client-level
+        # bound. SDK-level retry attempts are not explicitly configured here;
+        # the service-level asyncio.wait_for() deadline remains the authoritative
+        # bound.
         return GoogleGenerativeAIEmbeddings(
             model=settings.embedding_model,
             api_key=api_key,
             output_dimensionality=settings.embedding_dimensions,
+            client_args={"timeout": settings.embedding_timeout_seconds},
         )
     return OpenAIEmbeddings(
         model=settings.embedding_model,
@@ -32,5 +36,5 @@ def build_embeddings(settings: Settings) -> Embeddings | None:
         api_key=api_key,
         chunk_size=settings.embedding_batch_size,
         max_retries=settings.llm_max_retries,
-        timeout=settings.llm_timeout_seconds,
+        timeout=settings.embedding_timeout_seconds,
     )

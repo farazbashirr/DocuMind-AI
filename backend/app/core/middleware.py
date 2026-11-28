@@ -131,5 +131,42 @@ class BodySizeLimitMiddleware:
         await send({"type": "http.response.body", "body": body})
 
 
+SECURITY_HEADERS: dict[str, str] = {
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "DENY",
+    "referrer-policy": "strict-origin-when-cross-origin",
+}
+
+
+class SecurityHeadersMiddleware:
+    """Add baseline security headers to every HTTP response.
+
+    Deliberately outermost so CORS preflight responses and early rejections
+    (for example, body-size limits) receive the headers too.
+
+    No Content-Security-Policy is set here: the backend serves JSON and SSE, not
+    HTML documents. A meaningful CSP belongs on the frontend HTML (or the TLS
+    reverse proxy serving it), where it can be scoped to the real assets.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: SendCallable) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_wrapper(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                for name, value in SECURITY_HEADERS.items():
+                    if name not in headers:
+                        headers[name] = value
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
+
+
 class _BodyTooLarge(Exception):
     pass

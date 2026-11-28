@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -15,7 +16,11 @@ from app.core.config import Settings, get_settings
 from app.core.document_locks import DocumentLocks
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
-from app.core.middleware import BodySizeLimitMiddleware, RequestContextMiddleware
+from app.core.middleware import (
+    BodySizeLimitMiddleware,
+    RequestContextMiddleware,
+    SecurityHeadersMiddleware,
+)
 from app.core.ratelimit import RateLimiter
 from app.db.session import Database
 from app.integrations.embeddings import build_embeddings
@@ -74,6 +79,10 @@ def create_app(
         app.state.document_locks = DocumentLocks()
         app.state.worker = None
         app.state.rate_limiter = RateLimiter()
+        app.state.embedding_semaphore = asyncio.Semaphore(
+            max(1, settings.embedding_max_concurrency)
+        )
+        app.state.llm_semaphore = asyncio.Semaphore(max(1, settings.llm_max_concurrency))
 
         worker: IngestionWorker | None = None
         if settings.worker_enabled and resolved_embeddings is not None:
@@ -84,6 +93,7 @@ def create_app(
                 vectorstore=vectorstore,
                 storage=storage,
                 locks=app.state.document_locks,
+                embedding_semaphore=app.state.embedding_semaphore,
             )
             await worker.start()
             app.state.worker = worker
@@ -110,18 +120,20 @@ def create_app(
             await db.dispose()
             logger.info("application stopped")
 
+    docs_url = "/docs" if settings.docs_enabled else None
+    openapi_url = "/openapi.json" if settings.docs_enabled else None
     app = FastAPI(
         title=settings.app_name,
         version=settings.app_version,
         debug=settings.debug,
         lifespan=lifespan,
-        docs_url="/docs",
+        docs_url=docs_url,
         redoc_url=None,
-        openapi_url="/openapi.json",
+        openapi_url=openapi_url,
     )
 
-    # Added last = outermost. CORS wraps request context so error responses also
-    # receive the appropriate headers.
+    # Added last = outermost. Security headers wrap CORS so preflight responses
+    # get them too; CORS wraps request context so errors also get CORS headers.
     app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_upload_bytes + 1024 * 1024)
     app.add_middleware(RequestContextMiddleware)
     app.add_middleware(
@@ -132,17 +144,20 @@ def create_app(
         allow_headers=["Content-Type", "X-API-Key", "X-Request-ID"],
         expose_headers=["X-Request-ID", "Retry-After"],
     )
+    app.add_middleware(SecurityHeadersMiddleware)
 
     register_exception_handlers(app)
     app.include_router(api_router, prefix=settings.api_prefix)
 
     @app.get("/", include_in_schema=False)
     async def root() -> dict[str, str]:
-        return {
+        payload = {
             "name": settings.app_name,
             "version": settings.app_version,
-            "docs": "/docs",
         }
+        if docs_url:
+            payload["docs"] = docs_url
+        return payload
 
     return app
 

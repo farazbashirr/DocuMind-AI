@@ -3,8 +3,8 @@
 Upload PDFs, ask questions, and get answers grounded in the documents — with
 page-level citations and streaming responses.
 
-A single-tenant RAG application: FastAPI + LangChain + Google Gemini + ChromaDB on the
-backend, React + TypeScript + Vite + Tailwind on the frontend.
+A single-instance, single-tenant RAG application: FastAPI + LangChain + Google Gemini +
+ChromaDB on the backend, React + TypeScript + Vite + Tailwind on the frontend.
 
 ## Features
 
@@ -67,6 +67,10 @@ scripts/            reindex, provider connectivity check
 
 ## Quickstart
 
+The local development workflow below is the primary setup. The Docker instructions
+later in this document are provided for reference but are **unverified** in this
+release preparation (Docker was unavailable in the verification environment).
+
 ### Prerequisites
 
 - Python 3.14
@@ -126,11 +130,13 @@ most important ones:
 | `MAX_UPLOAD_MB` | `25` | Enforced before multipart parsing. |
 | `API_KEY` | empty | When set, clients must send `X-API-Key`. |
 | `WORKER_ENABLED` | `true` | Disable to run the API without ingestion. |
-| `CORS_ORIGINS` | `http://localhost:5173` | Comma-separated or JSON list. |
+| `DOCS_ENABLED` | auto | Serve `/docs` and `/openapi.json`. Defaults on outside production, off in production. |
+| `CORS_ORIGINS` | `http://localhost:5173` | Comma-separated or JSON list. In production only absolute HTTPS origins are accepted and wildcards are rejected. |
 | `TRUSTED_PROXY_IPS` | (empty) | Comma-separated list of trusted proxy IPs. When set, X-Forwarded-For header is only trusted if the request originates from one of these IPs. Prevents spoofing while supporting reverse proxy deployments. |
 
 In `production` the app refuses to start without the selected provider's API key,
-with a wildcard CORS origin, or with `DEBUG=true`.
+with a wildcard or non-HTTPS CORS origin, or with `DEBUG=true`. Interactive API
+docs are disabled by default in production (`DOCS_ENABLED=true` opts in).
 
 ## Google Gemini
 
@@ -232,7 +238,12 @@ it runs offline. A provider is only exercised by
 `scripts/smoke.sh` boots the API against a throwaway database, applies
 migrations and checks the health/readiness probes end to end.
 
-## Docker
+## Docker (unverified)
+
+Docker was unavailable in the release-preparation environment, so this Compose
+setup has **not been verified**. Use the local quickstart above as the primary
+setup. The Compose files are included for review and must be validated with a
+real Docker daemon before deployment.
 
 ```bash
 cp .env.example .env   # set GOOGLE_API_KEY
@@ -240,12 +251,20 @@ docker compose up --build
 ```
 
 - App: <http://localhost:8080>
+- A one-shot root-owned `data-init` container reuses the backend image to change
+  ownership of the `documind-data` volume to UID/GID `10001` before the non-root
+  backend starts. This is intended to make fresh named volumes writable by the
+  app user; it has not been tested here. No new application dependency is added.
 - Migrations run automatically on backend start.
 - Data (SQLite + Chroma + uploads) lives in the `documind-data` volume.
 - nginx proxies `/api` to the backend and disables buffering for SSE.
+- **Docker verification status: unverified.**
 
 ## Operational notes
 
+- **Backup and restore is manual:** see [`docs/BACKUP_RESTORE.md`](docs/BACKUP_RESTORE.md).
+  There is no automatic backup scheduler or tested automated recovery path.
+- **Known dependency risks:** see [`docs/SECURITY_CHROMADB.md`](docs/SECURITY_CHROMADB.md).
 - **Re-index** after changing the embedding provider, model, or chunking settings:
 
   ```bash
@@ -261,15 +280,36 @@ docker compose up --build
 - **Logs** are human-readable by default and JSON when `LOG_JSON=true`
   (automatic in production). Every response carries `X-Request-ID`.
 
+- **Timeouts are soft deadlines.** `LLM_TIMEOUT_SECONDS`,
+  `LLM_STREAMING_TIMEOUT_SECONDS`, `EMBEDDING_TIMEOUT_SECONDS` and
+  `INGESTION_JOB_TIMEOUT_SECONDS` cancel waiting work, but blocking PDF threads
+  are not forcibly terminated and an in-flight ChromaDB write is allowed to
+  finish before a job timeout is reported. A slow operation can therefore run
+  past its configured deadline; this is intentional to keep indexes consistent.
+
 - **Scaling**: one in-process ingestion worker and SQLite mean a single backend
   instance. Multiple replicas require a shared database and an external job
   queue; the job table and service boundaries are designed for that swap.
 
 ## Limitations
 
-- Text-based PDFs only — scanned documents need OCR, which is not implemented.
-- No user accounts; the deployment is single-tenant. `API_KEY` protects the API
-  for non-browser clients but is not per-user authorization.
+- **Single instance, single tenant.** One backend process, one SQLite database,
+  one local Chroma index and one local upload directory. There is no multi-tenant
+  or multi-user isolation and no production multi-replica support.
+- **No browser-usable authentication.** There are no user accounts, logins,
+  sessions or per-user authorization. `API_KEY` is intended for server-to-server
+  or other non-browser clients; the browser SPA cannot keep it secret. Do not
+  expose this app to untrusted users.
+- **No OCR.** Text-based PDFs only; scanned or image-only documents are not
+  supported.
+- **Soft timeouts only.** Deadlines cancel waiting work but do not forcibly stop
+  blocking threads or an in-flight ChromaDB write. See the operational note
+  above for the affected settings and consistency trade-off.
+- **Manual backup and recovery.** Backup is a documented manual procedure; no
+  scheduler or automated restore is provided. See
+  [`docs/BACKUP_RESTORE.md`](docs/BACKUP_RESTORE.md).
+- **Docker deployment is unverified.** Docker was unavailable during release
+  preparation; the Compose configuration has not been run or validated here.
 - Rate limits are in-memory and per process; they reset on restart and are not
   shared across replicas.
 - Retrieval quality depends on the embedding model and chunking; the score

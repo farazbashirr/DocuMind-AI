@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 
 import tiktoken
 from langchain_core.embeddings import Embeddings
 
 from app.core.config import Settings
-from app.core.errors import ConfigurationError
+from app.core.errors import ConfigurationError, LLMError
 from app.integrations.vectorstore import VectorStore
 
 ENCODING_NAME = "cl100k_base"
@@ -30,6 +31,7 @@ async def retrieve(
     settings: Settings,
     embeddings: Embeddings | None,
     vectorstore: VectorStore,
+    embedding_semaphore: asyncio.Semaphore | None = None,
 ) -> list[RetrievedChunk]:
     if embeddings is None:
         raise ConfigurationError(
@@ -39,7 +41,20 @@ async def retrieve(
     if document_ids is not None and not document_ids:
         return []
 
-    query_vector = await embeddings.aembed_query(question)
+    try:
+        if embedding_semaphore is None:
+            query_vector = await asyncio.wait_for(
+                embeddings.aembed_query(question),
+                timeout=settings.embedding_timeout_seconds,
+            )
+        else:
+            async with embedding_semaphore:
+                query_vector = await asyncio.wait_for(
+                    embeddings.aembed_query(question),
+                    timeout=settings.embedding_timeout_seconds,
+                )
+    except Exception as exc:
+        raise LLMError("The embedding request failed. Try again.") from exc
     hits = await vectorstore.query(
         embedding=query_vector,
         k=max(top_k * 3, 12),

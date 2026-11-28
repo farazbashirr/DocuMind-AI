@@ -1,9 +1,27 @@
 services:
+  # A fresh named volume is root-owned. Give the non-root backend user (UID/GID
+  # 10001, created in backend/Dockerfile) ownership before it starts. This is a
+  # one-shot root-owned initializer; it is idempotent for existing volumes.
+  data-init:
+    build:
+      context: ./backend
+    image: documind-backend:local
+    user: "0:0"
+    # Reuse the backend image's coreutils instead of pulling another image.
+    # Override the Dockerfile ENTRYPOINT so no migrations run as root here.
+    entrypoint: ["sh", "-c", "chown -R 10001:10001 /data"]
+    volumes:
+      - documind-data:/data
+    restart: "no"
+
   backend:
     build:
       context: ./backend
     image: documind-backend:local
     restart: unless-stopped
+    depends_on:
+      data-init:
+        condition: service_completed_successfully
     env_file:
       - .env
     environment:
@@ -12,7 +30,8 @@ services:
       DATABASE_URL: sqlite+aiosqlite:////data/app.db
       CHROMA_MODE: persistent
       # Requests are same-origin through the nginx proxy, so CORS stays closed.
-      CORS_ORIGINS: http://localhost:8080
+      # Production rejects non-HTTPS origins; an empty list disables CORS entirely.
+      CORS_ORIGINS: ""
       WORKER_ENABLED: "true"
     volumes:
       - documind-data:/data
